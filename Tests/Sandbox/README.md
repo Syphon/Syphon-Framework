@@ -63,6 +63,20 @@ Syphon.framework bundled with OBS 32.2.2: all scenarios pass.
 | sandbox + SBPL only, patched server → stock client | found, 179 frames, retired |
 | no sandbox, every patched/stock combination | unchanged |
 
+### With OBS
+
+OBS 33.0.3 as downloaded from obsproject.com (not the Mac App Store), unmodified, with a separate
+configuration folder, driven through obs-websocket: a Syphon source was added, the test server chosen
+from its list, and the source's pixels sampled for 3 s.
+
+| Server | In OBS's list | Frames |
+|---|---|---|
+| no sandbox | yes | 256x256, 23 distinct pixel values |
+| sandbox + temporary exceptions | yes | 256x256, 28 distinct values |
+| sandbox + app group only | no (expected) | — |
+| sandbox + app group, relay script started by the server | yes, in 0.5 s | 256x256, 28 distinct values |
+| same, server quits and starts again (new UUID) | OBS reconnects by itself | 27 distinct values |
+
 ## Findings log
 
 Measured on this Mac only; ad-hoc signing; no App Store submission was made.
