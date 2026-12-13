@@ -106,6 +106,10 @@ NSString * const SyphonServerRetireNotification = @"SyphonServerRetireNotificati
 		[[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(handleServerRetire:) name:SyphonServerRetire object:nil];
 		[[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(handleServerUpdate:) name:SyphonServerUpdate object:nil];
 		[[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(handleAccounceRequest:) name:SyphonServerAnnounceRequest object:nil];
+		// Sandboxed servers can't post the notifications above, and post these instead
+		[[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(handleServerAnnounce:) name:SyphonServerAnnounceEncoded object:nil];
+		[[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(handleServerRetire:) name:SyphonServerRetireEncoded object:nil];
+		[[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(handleServerUpdate:) name:SyphonServerUpdateEncoded object:nil];
 		[self requestServerAnnounce];
     }
     return self;
@@ -229,7 +233,8 @@ NSString * const SyphonServerRetireNotification = @"SyphonServerRetireNotificati
 	
 //	SYPHONLOG(@"new server description: %@", serverInfo);
 	
-	NSDictionary* serverInfo = [[aNotification userInfo] pimpedVersionForSyphon];
+	NSDictionary* serverInfo = [SyphonServerDescriptionFromNotification(aNotification) pimpedVersionForSyphon];
+	if (serverInfo == nil) return;
 	NSString *uuid = [serverInfo objectForKey:SyphonServerDescriptionUUIDKey];
 	// Lock so nobody mutates for the duration
 	pthread_mutex_lock(&_mutateLock);
@@ -262,7 +267,8 @@ NSString * const SyphonServerRetireNotification = @"SyphonServerRetireNotificati
 {
 //	SYPHONLOG(@"retire server description: %@", serverInfo);
 	
-	NSDictionary* serverInfo = [[aNotification userInfo] pimpedVersionForSyphon];
+	NSDictionary* serverInfo = [SyphonServerDescriptionFromNotification(aNotification) pimpedVersionForSyphon];
+	if (serverInfo == nil) return;
 	NSString *uuid = [serverInfo objectForKey:SyphonServerDescriptionUUIDKey];
 	// Lock so nobody mutates for the duration
 	pthread_mutex_lock(&_mutateLock);
@@ -292,7 +298,8 @@ NSString * const SyphonServerRetireNotification = @"SyphonServerRetireNotificati
 {
 //	SYPHONLOG(@"updated server description: %@", serverInfo);
 
-	NSDictionary* serverInfo = [[aNotification userInfo] pimpedVersionForSyphon];
+	NSDictionary* serverInfo = [SyphonServerDescriptionFromNotification(aNotification) pimpedVersionForSyphon];
+	if (serverInfo == nil) return;
 	NSString *uuid = [serverInfo objectForKey:SyphonServerDescriptionUUIDKey];
 	// Lock so nobody mutates for the duration
 	pthread_mutex_lock(&_mutateLock);
