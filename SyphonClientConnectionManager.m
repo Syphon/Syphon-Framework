@@ -123,7 +123,13 @@ static void SyphonClientPrivateRemoveInstance(id instance, NSString *uuid)
 		}
 		
 		_lock = OS_UNFAIR_LOCK_INIT;
-		_myUUID = SyphonCreateUUIDString();
+		// A sandboxed server can only look up Mach names inside its application group, so name our port there
+		id group = [description objectForKey:SyphonServerDescriptionApplicationGroupKey];
+		if (![group isKindOfClass:[NSString class]] || [group length] == 0)
+		{
+			group = SyphonLocalApplicationGroup();
+		}
+		_myUUID = SyphonCreateUUIDStringInApplicationGroup(group);
         _serverActive = YES; // Until we know better - SyphonClient has API behaviour depending on this
 
 		SyphonClientPrivateInsertInstance(self, _serverUUID);
