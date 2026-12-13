@@ -144,7 +144,7 @@ static void finalizer(void)
     os_unfair_lock_lock(&_mdLock);
     _name = newName;
     os_unfair_lock_unlock(&_mdLock);
-    [_connectionManager setName:newName];
+    [[self lockedConnectionManager] setName:newName];
     if (_broadcasts)
     {
         [self broadcastServerUpdate];
@@ -153,7 +153,7 @@ static void finalizer(void)
 
 - (NSDictionary<NSString *, id<NSCoding>> *)serverDescription
 {
-    NSDictionary<NSString *, id<NSCoding>> *surface = _connectionManager.surfaceDescription;
+    NSDictionary<NSString *, id<NSCoding>> *surface = [self lockedConnectionManager].surfaceDescription;
     if (!surface) surface = [NSDictionary dictionary];
     /*
      Getting the app name: helper tasks, command-line tools, etc, don't have a NSRunningApplication instance,
@@ -177,7 +177,20 @@ static void finalizer(void)
 
 - (BOOL)hasClients
 {
-    return _connectionManager.hasClients;
+    return [self lockedConnectionManager].hasClients;
+}
+
+/*
+ The connection manager and surface are used from Metal command buffer completion handlers,
+ which may run on any thread while -stop runs elsewhere. Copy them out under the lock so a
+ concurrent -stop cannot release them while they are in use.
+ */
+- (SyphonServerConnectionManager *)lockedConnectionManager
+{
+    os_unfair_lock_lock(&_mdLock);
+    SyphonServerConnectionManager *result = _connectionManager;
+    os_unfair_lock_unlock(&_mdLock);
+    return result;
 }
 
 - (void)stop
@@ -187,11 +200,16 @@ static void finalizer(void)
 
 - (void)destroyBaseResources
 {
-    if (_connectionManager)
+    os_unfair_lock_lock(&_mdLock);
+    SyphonServerConnectionManager *connectionManager = _connectionManager;
+    _connectionManager = nil;
+    IOSurfaceRef surface = _surface;
+    _surface = NULL;
+    os_unfair_lock_unlock(&_mdLock);
+    if (connectionManager)
     {
-        [_connectionManager removeObserver:self forKeyPath:@"hasClients"];
-        [_connectionManager stop];
-        _connectionManager = nil;
+        [connectionManager removeObserver:self forKeyPath:@"hasClients"];
+        [connectionManager stop];
     }
     if (_broadcasts)
     {
@@ -203,10 +221,9 @@ static void finalizer(void)
         [[NSProcessInfo processInfo] endActivity:_activityToken];
         _activityToken = nil;
     }
-    if (_surface != NULL)
+    if (surface != NULL)
     {
-        CFRelease(_surface);
-        _surface = NULL;
+        CFRelease(surface);
     }
 }
 
@@ -231,17 +248,19 @@ static void finalizer(void)
 
 - (void)destroySurface
 {
-    // TODO: are we locking here?
-    if (_surface)
+    os_unfair_lock_lock(&_mdLock);
+    IOSurfaceRef surface = _surface;
+    _surface = NULL;
+    os_unfair_lock_unlock(&_mdLock);
+    if (surface)
     {
-        CFRelease(_surface);
-        _surface = NULL;
+        CFRelease(surface);
     }
 }
 
 - (IOSurfaceRef)newSurfaceForWidth:(size_t)width height:(size_t)height options:(NSDictionary<NSString *, id> *)options
 {
-    // TODO: are we locking here?
+    os_unfair_lock_lock(&_mdLock);
     if (!_surface || IOSurfaceGetWidth(_surface) != width || IOSurfaceGetHeight(_surface) != height)
     {
         if (_surface)
@@ -264,18 +283,28 @@ static void finalizer(void)
         // Return retained (caller releases)
         CFRetain(_surface);
     }
-    return _surface;
+    IOSurfaceRef result = _surface;
+    os_unfair_lock_unlock(&_mdLock);
+    return result;
 }
 
 - (void)publish
 {
-    if (_pushPending)
+    IOSurfaceID surfaceID = 0;
+    os_unfair_lock_lock(&_mdLock);
+    SyphonServerConnectionManager *connectionManager = _connectionManager;
+    if (_pushPending && _surface)
     {
-        // Push the new surface ID to clients
-        [_connectionManager setSurfaceID:IOSurfaceGetID(_surface)];
+        surfaceID = IOSurfaceGetID(_surface);
         _pushPending = NO;
     }
-    [_connectionManager publishNewFrame];
+    os_unfair_lock_unlock(&_mdLock);
+    if (surfaceID != 0)
+    {
+        // Push the new surface ID to clients
+        [connectionManager setSurfaceID:surfaceID];
+    }
+    [connectionManager publishNewFrame];
 }
 #pragma mark Notification Handling for Server Presence
 /*
