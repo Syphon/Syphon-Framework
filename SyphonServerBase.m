@@ -12,6 +12,7 @@
 
 @interface SyphonServerBase (Private)
 + (void)retireRemainingServers;
+@property (readonly) SyphonServerConnectionManager *connectionManager;
 @end
 
 __attribute__((destructor))
@@ -144,7 +145,7 @@ static void finalizer(void)
     os_unfair_lock_lock(&_mdLock);
     _name = newName;
     os_unfair_lock_unlock(&_mdLock);
-    [[self lockedConnectionManager] setName:newName];
+    [self.connectionManager setName:newName];
     if (_broadcasts)
     {
         [self broadcastServerUpdate];
@@ -153,7 +154,7 @@ static void finalizer(void)
 
 - (NSDictionary<NSString *, id<NSCoding>> *)serverDescription
 {
-    NSDictionary<NSString *, id<NSCoding>> *surface = [self lockedConnectionManager].surfaceDescription;
+    NSDictionary<NSString *, id<NSCoding>> *surface = self.connectionManager.surfaceDescription;
     if (!surface) surface = [NSDictionary dictionary];
     /*
      Getting the app name: helper tasks, command-line tools, etc, don't have a NSRunningApplication instance,
@@ -177,15 +178,16 @@ static void finalizer(void)
 
 - (BOOL)hasClients
 {
-    return [self lockedConnectionManager].hasClients;
+    return self.connectionManager.hasClients;
 }
 
 /*
  The connection manager and surface are used from Metal command buffer completion handlers,
- which may run on any thread while -stop runs elsewhere. Copy them out under the lock so a
- concurrent -stop cannot release them while they are in use.
+ which may run on any thread while -stop runs elsewhere, so they are only read under _mdLock.
+ The caller retains the manager returned here, so a concurrent -stop cannot release it while it
+ is in use.
  */
-- (SyphonServerConnectionManager *)lockedConnectionManager
+- (SyphonServerConnectionManager *)connectionManager
 {
     os_unfair_lock_lock(&_mdLock);
     SyphonServerConnectionManager *result = _connectionManager;
@@ -293,13 +295,14 @@ static void finalizer(void)
     IOSurfaceID surfaceID = 0;
     os_unfair_lock_lock(&_mdLock);
     SyphonServerConnectionManager *connectionManager = _connectionManager;
-    if (_pushPending && _surface)
+    BOOL pushPending = _pushPending && _surface != NULL;
+    if (pushPending)
     {
         surfaceID = IOSurfaceGetID(_surface);
         _pushPending = NO;
     }
     os_unfair_lock_unlock(&_mdLock);
-    if (surfaceID != 0)
+    if (pushPending)
     {
         // Push the new surface ID to clients
         [connectionManager setSurfaceID:surfaceID];
