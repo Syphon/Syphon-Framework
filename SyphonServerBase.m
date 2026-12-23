@@ -29,6 +29,7 @@ static void finalizer(void)
 
     NSString *_name;
     NSString *_uuid;
+    NSString *_applicationGroup;
     BOOL _broadcasts;
 
     SyphonServerConnectionManager *_connectionManager;
@@ -79,7 +80,9 @@ static void finalizer(void)
             serverName = @"";
         }
         _name = [serverName copy];
-        _uuid = SyphonCreateUUIDString();
+        // In the App Sandbox, Mach names can only be registered and looked up inside an application group
+        _applicationGroup = SyphonLocalApplicationGroup();
+        _uuid = SyphonCreateUUIDStringInApplicationGroup(_applicationGroup);
 
         NSNumber *isPrivate = [options objectForKey:SyphonServerOptionIsPrivate];
         if ([isPrivate respondsToSelector:@selector(boolValue)]
@@ -168,13 +171,18 @@ static void finalizer(void)
     if (!appName) appName = [[NSProcessInfo processInfo] processName];
     if (!appName) appName = [NSString string];
 
-    return [NSDictionary dictionaryWithObjectsAndKeys:
+    NSMutableDictionary<NSString *, id<NSCoding>> *description = [NSMutableDictionary dictionaryWithObjectsAndKeys:
             [NSNumber numberWithUnsignedInt:kSyphonDictionaryVersion], SyphonServerDescriptionDictionaryVersionKey,
             self.name, SyphonServerDescriptionNameKey,
             _uuid, SyphonServerDescriptionUUIDKey,
             appName, SyphonServerDescriptionAppNameKey,
             [NSArray arrayWithObject:surface], SyphonServerDescriptionSurfacesKey,
             nil];
+    if (_applicationGroup)
+    {
+        [description setObject:_applicationGroup forKey:SyphonServerDescriptionApplicationGroupKey];
+    }
+    return [description copy];
 }
 
 - (BOOL)hasClients
@@ -314,6 +322,7 @@ static void finalizer(void)
 /*
  Broadcast and discovery is done via NSDistributedNotificationCenter. Servers notify announce, change (currently only affects name) and retirement.
  Discovery is done by a discovery-request notification, to which servers respond with an announce.
+ Sandboxed servers whose ports are in an application group post encoded versions instead, see SyphonPrivate.h.
 
  If this gets unweildy we could move it into a SyphonBroadcaster class
 
@@ -359,11 +368,14 @@ static NSMutableSet *mRetireList = nil;
     os_unfair_lock_unlock(&mRetireListLock);
     for (NSString *uuid in mySet) {
         SYPHONLOG(@"Retiring a server at code unload time because it was not properly stopped");
-        NSDictionary *fakeServerDescription = [NSDictionary dictionaryWithObject:uuid forKey:SyphonServerDescriptionUUIDKey];
-        [[NSDistributedNotificationCenter defaultCenter] postNotificationName:SyphonServerRetire
-                                                                       object:SyphonServerDescriptionUUIDKey
-                                                                     userInfo:fakeServerDescription
-                                                           deliverImmediately:YES];
+        NSMutableDictionary *fakeServerDescription = [NSMutableDictionary dictionaryWithObject:uuid forKey:SyphonServerDescriptionUUIDKey];
+        NSString *group = SyphonLocalApplicationGroup();
+        if (group)
+        {
+            [fakeServerDescription setObject:group forKey:SyphonServerDescriptionApplicationGroupKey];
+        }
+        SyphonPostServerDescriptionNotification(SyphonServerRetire, SyphonServerDescriptionUUIDKey,
+                                                SyphonServerRetireEncoded, fakeServerDescription);
     }
 }
 
@@ -387,30 +399,24 @@ static NSMutableSet *mRetireList = nil;
     if (_broadcasts)
     {
         NSDictionary *description = self.serverDescription;
-        [[NSDistributedNotificationCenter defaultCenter] postNotificationName:SyphonServerAnnounce
-                                                                       object:[description objectForKey:SyphonServerDescriptionUUIDKey]
-                                                                     userInfo:description
-                                                           deliverImmediately:YES];
+        SyphonPostServerDescriptionNotification(SyphonServerAnnounce, [description objectForKey:SyphonServerDescriptionUUIDKey],
+                                                SyphonServerAnnounceEncoded, description);
     }
 }
 
 - (void)broadcastServerUpdate
 {
     NSDictionary *description = self.serverDescription;
-    [[NSDistributedNotificationCenter defaultCenter] postNotificationName:SyphonServerUpdate
-                                                                   object:[description objectForKey:SyphonServerDescriptionUUIDKey]
-                                                                 userInfo:description
-                                                       deliverImmediately:YES];
+    SyphonPostServerDescriptionNotification(SyphonServerUpdate, [description objectForKey:SyphonServerDescriptionUUIDKey],
+                                            SyphonServerUpdateEncoded, description);
 }
 
 - (void)stopBroadcasts
 {
     [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
     NSDictionary *description = self.serverDescription;
-    [[NSDistributedNotificationCenter defaultCenter] postNotificationName:SyphonServerRetire
-                                                                   object:[description objectForKey:SyphonServerDescriptionUUIDKey]
-                                                                 userInfo:description
-                                                       deliverImmediately:YES];
+    SyphonPostServerDescriptionNotification(SyphonServerRetire, [description objectForKey:SyphonServerDescriptionUUIDKey],
+                                            SyphonServerRetireEncoded, description);
 }
 
 @end

@@ -33,8 +33,10 @@
 
 @interface SyphonServerConnectionManager (Private)
 - (void)addInfoClient:(NSString *)clientUUID;
+- (void)addInfoClient:(NSString *)clientUUID attempt:(int)attempt;
 - (void)removeInfoClient:(NSString *)clientUUID;
 - (void)addFrameClient:(NSString *)clientUUID;
+- (void)addFrameClient:(NSString *)clientUUID attempt:(int)attempt;
 - (void)removeFrameClient:(NSString *)clientUUID;
 - (void)handleDeadConnection;
 @end
@@ -120,15 +122,53 @@
 	return [NSDictionary dictionaryWithObject:SyphonSurfaceTypeIOSurface forKey:SyphonSurfaceType];
 }
 
+#define kSyphonClientAliasAttempts 40
+#define kSyphonClientAliasInterval (50 * NSEC_PER_MSEC)
+
+// Call on _queue
+- (SyphonMessageSender *)newSenderForClient:(NSString *)clientUUID
+{
+    // A sandboxed server reaches a client whose port is outside its application group through an alias
+    NSString *name = SyphonClientAliasName(clientUUID);
+    return [[SyphonMessageSender alloc] initForName:name ? name : clientUUID
+                                           protocol:SyphonMessagingProtocolCFMessage
+                                invalidationHandler:^(void){ [self handleDeadConnection]; }];
+}
+
+// Call on _queue after failing to reach a client. YES if the client may become reachable through an alias
+// a relay registers on request, in which case the caller should try again after kSyphonClientAliasInterval.
+- (BOOL)shouldRetryClient:(NSString *)clientUUID attempt:(int)attempt
+{
+    if (SyphonClientAliasName(clientUUID) == nil || attempt >= kSyphonClientAliasAttempts)
+    {
+        return NO;
+    }
+    if (attempt == 0)
+    {
+        SyphonPostClientAliasRequest(clientUUID);
+    }
+    return YES;
+}
+
 - (void)addInfoClient:(NSString *)clientUUID
+{
+    [self addInfoClient:clientUUID attempt:0];
+}
+
+- (void)addInfoClient:(NSString *)clientUUID attempt:(int)attempt
 {
 	SYPHONLOG(@"Add info client: %@", clientUUID);
 	dispatch_async(_queue, ^{
         if (self->_alive && clientUUID)
 		{
-			SyphonMessageSender *sender = [[SyphonMessageSender alloc] initForName:clientUUID protocol:SyphonMessagingProtocolCFMessage invalidationHandler:^(void){
-				[self handleDeadConnection];
-			}];
+			SyphonMessageSender *sender = [self newSenderForClient:clientUUID];
+			if (sender == nil && [self shouldRetryClient:clientUUID attempt:attempt])
+			{
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kSyphonClientAliasInterval), self->_queue, ^{
+					[self addInfoClient:clientUUID attempt:attempt + 1];
+				});
+				return;
+			}
 			if (sender)
 			{
                 NSUInteger countBefore = [self->_infoClients count];
@@ -184,6 +224,11 @@
 
 - (void)addFrameClient:(NSString *)clientUUID
 {
+    [self addFrameClient:clientUUID attempt:0];
+}
+
+- (void)addFrameClient:(NSString *)clientUUID attempt:(int)attempt
+{
 	dispatch_async(_queue, ^{
         if (self->_alive && clientUUID)
 		{
@@ -192,9 +237,14 @@
 			if (sender == nil)
 			{
 				SYPHONLOG(@"No info client when frame client added.");
-				sender = [[SyphonMessageSender alloc] initForName:clientUUID
-														 protocol:SyphonMessagingProtocolCFMessage
-											  invalidationHandler:^(void){[self handleDeadConnection];}];
+				sender = [self newSenderForClient:clientUUID];
+				if (sender == nil && [self shouldRetryClient:clientUUID attempt:attempt])
+				{
+					dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kSyphonClientAliasInterval), self->_queue, ^{
+						[self addFrameClient:clientUUID attempt:attempt + 1];
+					});
+					return;
+				}
 			}
 			if (sender)
 			{
