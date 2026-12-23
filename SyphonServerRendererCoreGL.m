@@ -399,8 +399,8 @@
 
     // render to our FBO with an IOSurface backed texture attachment (whew!)
 #ifdef SYPHON_CORE_RESTORE
-    // save state we are about to change – we may be sharing a share group with other
-    // contexts, and (on some drivers) state set here is visible to them, so restore it all
+    // SYPHON_CORE_RESTORE uses the caller's current context, so preserve the
+    // state drawFrameTexture changes and restore it before returning.
     GLint previousActiveTexture;
     GLint previousTexture2D;
     GLint previousTextureRectangle;
