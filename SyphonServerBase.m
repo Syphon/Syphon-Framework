@@ -144,8 +144,9 @@ static void finalizer(void)
     newName = [newName copy];
     os_unfair_lock_lock(&_mdLock);
     _name = newName;
+    SyphonServerConnectionManager *connectionManager = _connectionManager;
     os_unfair_lock_unlock(&_mdLock);
-    [self.connectionManager setName:newName];
+    [connectionManager setName:newName];
     if (_broadcasts)
     {
         [self broadcastServerUpdate];
